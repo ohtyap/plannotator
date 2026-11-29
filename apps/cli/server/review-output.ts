@@ -3,11 +3,14 @@ import type { PlannotatorConfig } from "@plannotator/shared/config";
 import {
   composeReviewApprovedMessage,
   getReviewDeniedSuffix,
+  LEGACY_REVIEW_APPROVAL_PLACEHOLDER,
 } from "@plannotator/shared/prompts";
+import { withReviewDirectory } from "@plannotator/shared/review-args";
 
 interface ReviewOutcome {
   approved: boolean;
   feedback: string;
+  reviewDirectory?: string;
   annotations: readonly unknown[];
   exit?: boolean;
   /** The review server's marker for the PR-platform status post. */
@@ -18,6 +21,8 @@ export interface ReviewOutput {
   decision: "approved" | "annotated" | "dismissed";
   /** The plaintext CLI output, excluding its final console newline. */
   message: string;
+  /** Submitted Markdown without the CLI's directory or prompt framing. */
+  feedback: string;
 }
 
 /**
@@ -46,21 +51,32 @@ export function buildReviewOutput(
     return {
       decision: "dismissed",
       message: "Review session closed without feedback.",
+      feedback: "",
     };
   }
+  const submitted = typeof result.feedback === "string" ? result.feedback : "";
+  const trimmed = submitted.trim();
+  const feedback = !trimmed || result.platform
+    || (result.approved && trimmed === LEGACY_REVIEW_APPROVAL_PLACEHOLDER)
+    || (result.annotations.length === 0 && trimmed === "# Code Review\n\nNo feedback provided.")
+    ? ""
+    : submitted;
+  const formatted = withReviewDirectory(submitted, result.reviewDirectory);
   if (result.approved) {
     return {
       decision: "approved",
-      message: composeReviewApprovedMessage(origin, result.feedback, config),
+      message: composeReviewApprovedMessage(origin, formatted, config),
+      feedback,
     };
   }
   return {
     decision: "annotated",
     // Preserve the newline between the original feedback and suffix console.log
     // calls. PR feedback gets the suffix too; the platform status post does not.
-    message: reviewFeedbackWantsSuffix(result)
-      ? `${result.feedback}\n${getReviewDeniedSuffix(origin, config)}`
-      : result.feedback,
+    message: reviewFeedbackWantsSuffix({ ...result, feedback: formatted })
+      ? `${formatted}\n${getReviewDeniedSuffix(origin, config)}`
+      : formatted,
+    feedback,
   };
 }
 

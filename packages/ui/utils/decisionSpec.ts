@@ -29,12 +29,12 @@ export type DecisionTone = 'success' | 'primary' | 'neutral' | 'destructive';
 
 export interface DecisionPrimary {
   id: 'primary';
-  label: string;            // 'Done' | 'Approve' | 'Send Feedback' | 'Post Comments'
+  label: string;            // 'Close' | 'Done' | 'Approve' | 'Send Feedback' | 'Post Comments'
   shortLabel?: string;      // 'Send' — the lg-breakpoint label
   mobileLabel?: string;     // compact/touch row label
   title: string;            // tooltip / aria description
   tone: Exclude<DecisionTone, 'destructive'>;
-  icon?: 'check' | 'send';
+  icon?: 'check' | 'send' | 'close';
   /**
    * Platform self-approval (PR6, §3.4): rendered dimmed but NOT disabled.
    * The reason surfaces through the shared Tooltip + aria-describedby (the
@@ -84,8 +84,10 @@ export interface DecisionSpec {
 
 export interface DecisionSpecInput {
   app: 'annotate' | 'review' | 'plan';
-  /** Annotate: `gate`. Review and plan: ignored — their primary decision IS approval. */
+  /** Annotate: `gate`. Review and plan have their own approval policy. */
   gate: boolean;
+  /** Review only: offer Close and Send Feedback without an approval decision. */
+  feedbackOnly?: boolean;
   /** The annotation count interpolated into the menu's discard and note copy (never the primary label). */
   count: number;
   /**
@@ -279,7 +281,7 @@ function buildEmptySpec(input: DecisionSpecInput, approvalFlow: boolean): Decisi
  * The feedback state: something to send, the primary is `Send Feedback`.
  * Identical across apps; only the discard item's verb follows the flow.
  */
-function buildFeedbackSpec(input: DecisionSpecInput, approvalFlow: boolean): DecisionSpec {
+function buildFeedbackSpec(input: DecisionSpecInput, approvalFlow: boolean, allowDiscard = true): DecisionSpec {
   const { count } = input;
   const noun = annotationNoun(count);
 
@@ -330,7 +332,7 @@ function buildFeedbackSpec(input: DecisionSpecInput, approvalFlow: boolean): Dec
   // Destructive by definition — it throws the annotations away — so it always
   // carries the one confirm the new model keeps. With count 0 there is nothing
   // to discard and the item is omitted.
-  if (count > 0) {
+  if (count > 0 && allowDiscard) {
     items.push({
       id: 'discard-and-finish',
       label: approvalFlow
@@ -642,6 +644,14 @@ function buildPlanSpec(input: DecisionSpecInput): DecisionSpec {
 }
 
 export function buildDecisionSpec(input: DecisionSpecInput): DecisionSpec {
+  if (input.app === 'review' && input.feedbackOnly) {
+    if (input.hasFeedback) return buildFeedbackSpec(input, false, false);
+    const empty = buildEmptySpec(input, false);
+    return {
+      ...empty,
+      primary: { ...empty.primary, label: 'Close', title: 'Close review without feedback', icon: 'close' },
+    };
+  }
   // PR6 (§3.4): the platform destination maps onto the same spec shape with
   // no composer items; presence of the arm selects it outright.
   if (input.platform) return buildPlatformSpec(input, input.platform);

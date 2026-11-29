@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { configuredOpenCode, OpenCodeV2, OpenCodeV2Provider } from "./opencode-v2";
 import type { AIMessage } from "../types";
 
@@ -7,6 +8,95 @@ async function collect(messages: AsyncIterable<AIMessage>) {
   for await (const message of messages) result.push(message);
   return result;
 }
+
+function noModelAvailable() {
+  return Response.json({
+    _tag: "ServiceUnavailableError",
+    message: "No model specified and no supported model is available",
+  }, { status: 503 });
+}
+
+test("generation recovers on the third retry without changing the request", async () => {
+  const prompts: string[] = [];
+  const service = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      prompts.push((await req.json() as { prompt: string }).prompt);
+      return prompts.length <= 3 ? noModelAvailable() : Response.json({ data: { text: "Answer" } });
+    },
+  });
+  try {
+    const client = new OpenCodeV2(service.url.origin);
+    expect(await client.generate("Question", "/checkout", new AbortController().signal)).toBe("Answer");
+    expect(prompts).toEqual(Array(4).fill("Question"));
+  } finally {
+    service.stop(true);
+  }
+});
+
+test("generation stops after three retries if no model becomes available", async () => {
+  let attempts = 0;
+  const service = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      attempts++;
+      return noModelAvailable();
+    },
+  });
+  try {
+    const client = new OpenCodeV2(service.url.origin);
+    await expect(client.generate("Question", "/checkout", new AbortController().signal)).rejects.toThrow("HTTP 503");
+    expect(attempts).toBe(4);
+  } finally {
+    service.stop(true);
+  }
+});
+
+test("generation does not retry an unrelated 503", async () => {
+  let attempts = 0;
+  const service = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      attempts++;
+      return Response.json({
+        _tag: "ServiceUnavailableError",
+        message: "Generation credentials are unavailable",
+      }, { status: 503 });
+    },
+  });
+  try {
+    const client = new OpenCodeV2(service.url.origin);
+    await expect(client.generate("Question", "/checkout", new AbortController().signal)).rejects.toThrow("HTTP 503");
+    expect(attempts).toBe(1);
+  } finally {
+    service.stop(true);
+  }
+});
+
+test("cancelling generation prevents a pending retry", async () => {
+  const firstAttempt = Promise.withResolvers<void>();
+  let attempts = 0;
+  const service = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      attempts++;
+      firstAttempt.resolve();
+      return noModelAvailable();
+    },
+  });
+  try {
+    const client = new OpenCodeV2(service.url.origin);
+    const controller = new AbortController();
+    const result = client.generate("Question", "/checkout", controller.signal).catch((error: unknown) => error);
+    await firstAttempt.promise;
+    await sleep(50);
+    controller.abort();
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect(attempts).toBe(1);
+  } finally {
+    service.stop(true);
+  }
+});
 
 test("Ask AI generates text without creating a session and keeps follow-up context local to each chat", async () => {
   const requests: Array<{ path: string; auth: string | null; directory: string | null; body?: { prompt: string } }> = [];

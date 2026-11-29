@@ -742,6 +742,7 @@ const ReviewApp: React.FC = () => {
   // that never sends the field renders no approve-carrying items (PR3
   // behavior); read off every diff payload that carries it.
   const [approvalNotesSupported, setApprovalNotesSupported] = useState(false);
+  const [feedbackOnly, setFeedbackOnly] = useState(false);
   // Image preview capability advert (#1598): can the server read Before/After
   // bytes of changed images? Absent (old server, demo) reads as false, so no
   // preview renders and no /api/review-image request is ever issued.
@@ -968,7 +969,7 @@ const ReviewApp: React.FC = () => {
   });
 
   // Derived: Platform mode is active when destination is platform AND we have PR/MR metadata
-  const platformMode = reviewDestination === 'platform' && !!prMetadata;
+  const platformMode = !feedbackOnly && reviewDestination === 'platform' && !!prMetadata;
   // The viewer authored this PR/MR on a forge that always refuses
   // self-approval (GitHub): every approve path mutes (never disappears) on it.
   const prCapabilities = prMetadata ? getPRPlatformCapabilities(prMetadata) : null;
@@ -2661,6 +2662,7 @@ const ReviewApp: React.FC = () => {
         markdownExtensions?: string[];
         sharingEnabled?: boolean;
         approvalNotesSupported?: boolean;
+        feedbackOnly?: boolean;
         serverSession?: string;
         imagePreviewSupported?: boolean;
         markdownPreviewSupported?: boolean;
@@ -2734,6 +2736,7 @@ const ReviewApp: React.FC = () => {
         setExtraMarkdownExtensions(data.markdownExtensions);
         if (data.sharingEnabled !== undefined) setSharingEnabled(data.sharingEnabled);
         setApprovalNotesSupported(readApprovalNotesAdvert(data.approvalNotesSupported));
+        setFeedbackOnly(data.feedbackOnly === true);
         // Stale-tab guard: every decision echoes this server's nonce.
         adoptServerSession(data.serverSession);
         setImagePreviewSupported(data.imagePreviewSupported === true);
@@ -4719,6 +4722,12 @@ const ReviewApp: React.FC = () => {
   // Mod+Enter handler, and the compact primary row all call this. Platform
   // (PR) mode keeps its own row until PR6.
   const busyWithDecision = isSendingFeedback || isApproving || isExiting;
+  const closeIsPrimary = feedbackOnly && totalAnnotationCount === 0;
+  const requestClose = useCallback(() => {
+    if (submitted || busyWithDecision || isPlatformActioning) return;
+    if (totalAnnotationCount > 0) setShowExitWarning(true);
+    else void handleExit();
+  }, [submitted, busyWithDecision, isPlatformActioning, totalAnnotationCount, handleExit]);
   // Bumped by Mod+Shift+Enter so the note composer opens without the caret
   // (#2913, which brought the chord to plan review and annotate).
   const [decisionNoteRequest, setDecisionNoteRequest] = useState(0);
@@ -4746,15 +4755,18 @@ const ReviewApp: React.FC = () => {
       dispatchPendingNote();
       return;
     }
-    if (totalAnnotationCount === 0) void handleApprove();
+    if (closeIsPrimary) requestClose();
+    else if (totalAnnotationCount === 0) void handleApprove();
     else void handleSendFeedback();
   }, [
     busyWithDecision,
+    closeIsPrimary,
     dispatchPendingNote,
     handleApprove,
     handleSendFeedback,
     isPlatformActioning,
     pendingNoteSubmit,
+    requestClose,
     submitted,
     totalAnnotationCount,
   ]);
@@ -4855,13 +4867,14 @@ const ReviewApp: React.FC = () => {
 
   const reviewDecisionSpec = useMemo(() => buildDecisionSpec({
     app: 'review',
-    gate: true, // review's primary positive decision IS approval
+    gate: !feedbackOnly,
+    feedbackOnly,
     count: totalAnnotationCount,
     hasFeedback: totalAnnotationCount > 0,
     // The server advert (spec §6.4) — false until a capable server says so,
     // so approve-carrying items never render where notes would be discarded.
     approvalNotesSupported,
-  }), [totalAnnotationCount, approvalNotesSupported]);
+  }), [totalAnnotationCount, approvalNotesSupported, feedbackOnly]);
 
   const reviewDecisionHandlers = useMemo<Record<DecisionActionId, DecisionHandler>>(() => ({
     'primary': () => runReviewDecisionAction('primary'),
@@ -5387,7 +5400,7 @@ const ReviewApp: React.FC = () => {
             {
               id: 'exit',
               label: 'Exit review',
-              onSelect: () => totalAnnotationCount > 0 ? setShowExitWarning(true) : handleExit(),
+              onSelect: requestClose,
               disabled: compactActionBusy,
             },
             {
@@ -5413,12 +5426,12 @@ const ReviewApp: React.FC = () => {
             // Agent mode: spec-driven decision rows — a visible positive
             // decision exists in EVERY compact state (touch has no Mod+Enter;
             // spec §3.2 / E16-review).
-            {
-              id: 'exit',
-              label: 'Exit review',
-              onSelect: () => totalAnnotationCount > 0 ? setShowExitWarning(true) : handleExit(),
+            ...(!closeIsPrimary ? [{
+              id: 'exit' as const,
+              label: feedbackOnly ? 'Close' : 'Exit review',
+              onSelect: requestClose,
               disabled: compactActionBusy,
-            },
+            }] : []),
             {
               id: compactPrimaryIdForReviewDecision(reviewDecisionSpec.primary),
               label: reviewDecisionSpec.primary.mobileLabel ?? reviewDecisionSpec.primary.label,
@@ -5780,19 +5793,19 @@ const ReviewApp: React.FC = () => {
                     carries the alternates and the note composer). */}
                 {!platformMode ? (
                   <>
-                    <ExitButton
+                    {!closeIsPrimary && <ExitButton
                       appearance="ghost"
                       labelBreakpoint="lg"
-                      onClick={() => totalAnnotationCount > 0 ? setShowExitWarning(true) : handleExit()}
+                      onClick={requestClose}
                       disabled={busyWithDecision}
                       isLoading={isExiting}
                       title="Close review without feedback"
-                    />
+                    />}
                     <DecisionControl
                       spec={reviewDecisionSpec}
                       handlers={reviewDecisionHandlers}
                       busy={busyWithDecision}
-                      isLoading={isSendingFeedback || isApproving}
+                      isLoading={isSendingFeedback || isApproving || (closeIsPrimary && isExiting)}
                       labelBreakpoint="lg"
                       openNoteRequest={decisionNoteRequest}
                     />
@@ -5809,7 +5822,7 @@ const ReviewApp: React.FC = () => {
                     <ExitButton
                       appearance="ghost"
                       labelBreakpoint="lg"
-                      onClick={() => totalAnnotationCount > 0 ? setShowExitWarning(true) : handleExit()}
+                      onClick={requestClose}
                       disabled={busyWithPlatformDecision}
                       isLoading={isExiting}
                       title="Close review without feedback"

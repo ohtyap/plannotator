@@ -193,11 +193,11 @@ export function compactRowIdForPlatformDecisionItem(
   return id === 'note-with-feedback' ? 'comment' : compactRowIdForReviewDecisionItem(id);
 }
 
-/** The compact primary row id for the spec's primary (data, not copy: the
- *  send icon marks the Send Feedback state; check marks Approve). */
+/** The compact primary row id follows the decision icon, independent of its label. */
 export function compactPrimaryIdForReviewDecision(
   primary: Pick<DecisionPrimary, 'icon'>,
-): Extract<CompactReviewAction['id'], 'feedback' | 'approve'> {
+): Extract<CompactReviewAction['id'], 'feedback' | 'approve' | 'exit'> {
+  if (primary.icon === 'close') return 'exit';
   return primary.icon === 'send' ? 'feedback' : 'approve';
 }
 

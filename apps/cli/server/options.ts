@@ -8,7 +8,7 @@ export function version(): string {
 
 type Topic = "review" | "annotate";
 type CommonOptions = { browser?: string; title?: string; json: boolean };
-export type ReviewOptions = CommonOptions & { kind: "review"; args: string[] };
+export type ReviewOptions = CommonOptions & { kind: "review"; args: string[]; feedbackOnly: boolean };
 export type AnnotateOptions = CommonOptions & {
   kind: "annotate";
   targets: string[];
@@ -55,7 +55,7 @@ export function parseCommand(argv: readonly string[]):
       else resultFile = value;
       continue;
     }
-    if (arg === "--json") {
+    if (arg === "--json" || (command === "review" && arg === "--feedback-only")) {
       seen.add(arg);
       continue;
     }
@@ -75,7 +75,7 @@ export function parseCommand(argv: readonly string[]):
     }
   }
   const json = seen.has("--json");
-  if (command === "review") return { kind: command, args: reviewArgs, json, browser, title };
+  if (command === "review") return { kind: command, args: reviewArgs, feedbackOnly: seen.has("--feedback-only"), json, browser, title };
   const gate = seen.has("--gate");
   const requireApproval = seen.has("--require-approval");
   return {
@@ -96,11 +96,12 @@ function readValue(args: readonly string[], index: number): string {
 
 export function printHelp(topic?: Topic): void {
   if (topic === "review") {
-    console.log(`Usage: plannotator review [DIRECTORY] [--git | --gitbutler] [--base REF] [--diff-type TYPE] [--json] [--title TEXT] [--browser NAME]
-       plannotator review --patch-file PATH|- [--json]
+    console.log(`Usage: plannotator review [DIRECTORY] [--git | --gitbutler] [--base REF] [--diff-type TYPE] [--feedback-only] [--json] [--title TEXT] [--browser NAME]
+       plannotator review --patch-file PATH|- [--feedback-only] [--json]
 
 Review a local checkout (the current directory by default) or a unified diff.
 For a pull request, check out the branch yourself and run review there.
+Use --feedback-only for Close and Send Feedback actions without approval.
 Git diff types: ${REVIEW_OPEN_DIFF_TYPES.join(", ")}.
 Use --browser none to print the session URL without opening a browser.`);
   } else if (topic === "annotate") {

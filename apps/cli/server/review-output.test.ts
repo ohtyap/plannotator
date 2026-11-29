@@ -22,6 +22,7 @@ describe("direct review output", () => {
     ).toEqual({
       decision: "approved",
       message: `Approved with non-blocking guidance:\n${feedback}\nContinue without reopening the review.`,
+      feedback,
     });
   });
 
@@ -39,10 +40,12 @@ describe("direct review output", () => {
     expect(buildReviewOutput(result, "amp", config)).toEqual({
       decision: "approved",
       message: "Amp approval.\n",
+      feedback: "",
     });
     expect(buildReviewOutput(result, undefined, config)).toEqual({
       decision: "approved",
       message: "Global approval.",
+      feedback: "",
     });
   });
 
@@ -55,6 +58,7 @@ describe("direct review output", () => {
         {
           approved: false,
           feedback,
+          reviewDirectory: "/checkout",
           annotations: [{ filePath: "src/cache.ts", text: "Check the null boundary." }],
         },
         "amp",
@@ -69,7 +73,8 @@ describe("direct review output", () => {
       ),
     ).toEqual({
       decision: "annotated",
-      message: `${feedback}\n${suffix}`,
+      message: `Review directory: /checkout\n\n${feedback}\n${suffix}`,
+      feedback,
     });
   });
 
@@ -83,6 +88,7 @@ describe("direct review output", () => {
     ).toEqual({
       decision: "annotated",
       message: "Review posted to GitHub.",
+      feedback: "",
     });
   });
 
@@ -97,7 +103,7 @@ describe("direct review output", () => {
         "amp",
         { prompts: { review: { denied: "Verify the findings." } } },
       ),
-    ).toEqual({ decision: "annotated", message: `${feedback}\nVerify the findings.` });
+    ).toEqual({ decision: "annotated", message: `${feedback}\nVerify the findings.`, feedback });
   });
 
   test("submitted text identical to the close message is still feedback", () => {
@@ -105,13 +111,28 @@ describe("direct review output", () => {
 
     expect(
       buildReviewOutput({ approved: false, feedback, annotations: [] }, "amp", { prompts: { review: { denied: "Verify." } } }),
-    ).toEqual({ decision: "annotated", message: `${feedback}\nVerify.` });
+    ).toEqual({ decision: "annotated", message: `${feedback}\nVerify.`, feedback });
   });
 
   test("an empty submit stays empty", () => {
     expect(
       buildReviewOutput({ approved: false, feedback: "", annotations: [] }, "amp", { prompts: { review: { denied: "Verify." } } }),
-    ).toEqual({ decision: "annotated", message: "" });
+    ).toEqual({ decision: "annotated", message: "", feedback: "" });
+  });
+
+  test("blank and generated no-feedback markers are empty in JSON without changing the message", () => {
+    const config = { prompts: { review: { approved: "Approved.", denied: "Verify." } } };
+    const placeholder = "# Code Review\n\nNo feedback provided.";
+
+    expect(buildReviewOutput({ approved: false, feedback: " \n", annotations: [] }, undefined, config))
+      .toEqual({ decision: "annotated", message: " \n", feedback: "" });
+    expect(buildReviewOutput({ approved: false, feedback: placeholder, annotations: [] }, undefined, config))
+      .toEqual({ decision: "annotated", message: `${placeholder}\nVerify.`, feedback: "" });
+    expect(buildReviewOutput({
+      approved: false, feedback: placeholder, annotations: [{ text: placeholder }],
+    }, undefined, config).feedback).toBe(placeholder);
+    expect(buildReviewOutput({ approved: true, feedback: "LGTM - no changes requested.", annotations: [] }, undefined, config))
+      .toEqual({ decision: "approved", message: "Approved.", feedback: "" });
   });
 
   test("dismissal takes precedence over approval and unsent annotations", () => {
@@ -129,7 +150,7 @@ describe("direct review output", () => {
       config,
     );
 
-    expect(dismissed.decision).toBe("dismissed");
+    expect(dismissed).toMatchObject({ decision: "dismissed", feedback: "" });
     expect(dismissed).toEqual(
       buildReviewOutput(
         { exit: true, approved: false, feedback: "", annotations: [] },

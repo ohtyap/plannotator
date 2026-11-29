@@ -142,6 +142,7 @@ let feedbackNetworkFailures = 0;
  *  server. Default false mimics an OLD server whose payload has no such
  *  field at all, pinning that absent reads as not-capable. */
 let advertiseApprovalNotes = false;
+let advertiseFeedbackOnly = false;
 /** Extra fields merged into the /api/diff payload — a PR session is entered by
  *  shipping `prMetadata` (+ `platformUser`) exactly the way the server does. */
 let prDiffExtras: Record<string, unknown> | null = null;
@@ -234,6 +235,7 @@ function makeFetch(): typeof fetch {
         // Absent (not false) in the old-server shape: the pre-advert payload
         // simply had no such field.
         ...(advertiseApprovalNotes ? { approvalNotesSupported: true } : {}),
+        ...(advertiseFeedbackOnly ? { feedbackOnly: true } : {}),
         ...(prDiffExtras ?? {}),
       });
     }
@@ -288,6 +290,24 @@ function noteInput(): HTMLTextAreaElement | null {
 function menuItem(labelPart: string): HTMLButtonElement | undefined {
   return Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
     .find((el) => el.textContent?.includes(labelPart));
+}
+
+function buttonWithText(text: string): HTMLButtonElement | undefined {
+  return Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+    .find((button) => button.textContent?.trim() === text);
+}
+
+function useCompactLayoutInTest(): void {
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("pointer: coarse"),
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => true,
+  })) as unknown as typeof window.matchMedia;
 }
 
 async function settle(): Promise<void> {
@@ -363,6 +383,7 @@ afterEach(async () => {
   failFeedbackPosts = 0;
   feedbackNetworkFailures = 0;
   advertiseApprovalNotes = false;
+  advertiseFeedbackOnly = false;
   prDiffExtras = null;
   prActionRefusal = null;
   aiCapabilities = { available: false, providers: [] };
@@ -750,18 +771,7 @@ describe.if(hasDom)("review decision control (agent mode)", () => {
   });
 
   test("compact touch offers a positive decision row at zero and it posts", async () => {
-    // SAFETY: implements the MediaQueryList surface the shell hooks consume;
-    // coarse-pointer matches put the app in its compact touch layout.
-    window.matchMedia = ((query: string) => ({
-      matches: query.includes("pointer: coarse"),
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => true,
-    })) as unknown as typeof window.matchMedia;
+    useCompactLayoutInTest();
 
     await mount(() => document.querySelector('button[aria-label="Options"]'));
 
@@ -771,8 +781,7 @@ describe.if(hasDom)("review decision control (agent mode)", () => {
     await settle();
 
     // Frozen copy (maintainer-approved): the positive row is 'Approve'.
-    const positive = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
-      .find((el) => el.textContent?.trim() === "Approve");
+    const positive = buttonWithText("Approve");
     expect(positive).toBeDefined();
     await act(async () => positive!.click());
     await settle();
@@ -781,6 +790,99 @@ describe.if(hasDom)("review decision control (agent mode)", () => {
     expect(submissions[0]!.approved).toBe(true);
     expect(submissions[0]!.feedback).toBe("");
     expect(submissions[0]!.annotations).toEqual([]);
+  });
+});
+
+describe.if(hasDom)("review decision control (feedback-only mode)", () => {
+  test.each([
+    ["empty", "click"],
+    ["empty", "keyboard"],
+    ["annotated", "click"],
+    ["annotated", "keyboard"],
+  ])("the %s primary routes correctly by %s", async (state, input) => {
+    advertiseFeedbackOnly = true;
+    const annotated = state === "annotated";
+    if (annotated) seededExternalAnnotations = [EXTERNAL_FINDING];
+    await mountReview();
+    await settle();
+    await settle();
+
+    expect(primaryButton()!.textContent).toContain(annotated ? "Send Feedback" : "Close");
+    expect(document.querySelectorAll('button[title="Close review without feedback"]')).toHaveLength(1);
+    await act(async () => {
+      if (input === "click") primaryButton()!.click();
+      else window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    await settle();
+
+    expect(submissions).toHaveLength(1);
+    if (annotated) {
+      expect(submissions[0]).toMatchObject({
+        endpoint: "feedback", approved: false, feedback: expect.stringContaining(EXTERNAL_FINDING.text),
+      });
+    } else {
+      expect(submissions[0]).toEqual({ endpoint: "exit" });
+    }
+  });
+
+  test("the empty menu sends an overall note as feedback", async () => {
+    advertiseFeedbackOnly = true;
+    await mountReview();
+    await openComposer("Send a note");
+    await typeNote("Please add an example.");
+    await pressNoteKey("Enter", { metaKey: true });
+
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0]).toMatchObject({
+      endpoint: "feedback",
+      approved: false,
+      feedback: expect.stringContaining("Please add an example."),
+      annotations: [expect.objectContaining({ scope: "general", text: "Please add an example." })],
+    });
+  });
+
+  test("Close confirms unsent annotations and dismisses without sending them", async () => {
+    advertiseFeedbackOnly = true;
+    seededExternalAnnotations = [EXTERNAL_FINDING];
+    await mountReview();
+    await settle();
+    await settle();
+
+    const close = document.querySelector<HTMLButtonElement>('button[title="Close review without feedback"]')!;
+    await act(async () => close.click());
+    await settle();
+    expect(submissions).toHaveLength(0);
+    expect(buttonWithText("Close Anyway")).toBeDefined();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(submissions).toEqual([{ endpoint: "exit" }]);
+  });
+
+  test.each(["empty", "annotated"])("the compact %s menu offers one Close and the same primary", async (state) => {
+    advertiseFeedbackOnly = true;
+    const annotated = state === "annotated";
+    if (annotated) seededExternalAnnotations = [EXTERNAL_FINDING];
+    useCompactLayoutInTest();
+    const options = () => document.querySelector<HTMLButtonElement>('button[aria-label="Options"]');
+    await mount(options);
+    await settle();
+    await settle();
+
+    await act(async () => options()!.click());
+    await settle();
+    expect(buttonWithText("Approve")).toBeUndefined();
+    expect(Array.from(document.querySelectorAll("button"))
+      .filter((button) => button.textContent?.trim() === "Close")).toHaveLength(1);
+    const primary = buttonWithText(annotated ? "Send feedback" : "Close");
+    expect(primary).toBeDefined();
+    await act(async () => primary!.click());
+    await settle();
+
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0]!.endpoint).toBe(annotated ? "feedback" : "exit");
   });
 });
 

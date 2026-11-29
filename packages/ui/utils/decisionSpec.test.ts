@@ -39,6 +39,24 @@ function itemIds(spec: DecisionSpec): string[] {
 }
 
 describe('buildDecisionSpec state matrix', () => {
+  it('feedback-only review offers a neutral Close and a single overall note composer when empty', () => {
+    const spec = buildDecisionSpec({
+      app: 'review', gate: false, feedbackOnly: true, count: 0, hasFeedback: false, approvalNotesSupported: true,
+    });
+    expect(spec.primary).toMatchObject({ label: 'Close', tone: 'neutral' });
+    expect(spec.items.map((item) => item.label)).toEqual(['Send a note…']);
+    expect(spec.items[0].composer).toBeDefined();
+  });
+
+  it('feedback-only review offers Send Feedback with a note and leaves discard to the Close control', () => {
+    const spec = buildDecisionSpec({
+      app: 'review', gate: false, feedbackOnly: true, count: 2, hasFeedback: true, approvalNotesSupported: true,
+    });
+    expect(spec.primary).toMatchObject({ label: 'Send Feedback', tone: 'primary' });
+    expect(spec.items.map((item) => item.label)).toEqual(['Send with a note…']);
+    expect(spec.items[0].composer).toBeDefined();
+  });
+
   // Guards the model itself: each row of the spec's state table produces the
   // expected primary and the expected ordered menu.
   it('annotate, no feedback, no gate → Done + the single Send a note composer', () => {

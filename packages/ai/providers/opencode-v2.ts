@@ -1,9 +1,18 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { BaseSession } from "../base-session";
 import { buildEffectivePrompt, buildForkPreamble, buildSystemPrompt } from "../context";
 import type { AIMessage, AIProvider, AISession, CreateSessionOptions } from "../types";
 
 const TURN_TIMEOUT = 300_000;
 const HISTORY_LIMIT = 64_000;
+const MODEL_READY_BACKOFF = [250, 500, 1_000] as const;
+
+async function modelNotReady(response: Response): Promise<boolean> {
+  const error = (await response.json().catch(() => null)) as { _tag?: unknown; message?: unknown } | null;
+  // This error occurs before a provider request. Other 503s aren't safe to retry.
+  return error?._tag === "ServiceUnavailableError"
+    && error.message === "No model specified and no supported model is available";
+}
 
 /** Preconfigured, server-side connection. Never discovers or starts a service. */
 export function configuredOpenCode(env = process.env): OpenCodeV2 | null {
@@ -36,16 +45,16 @@ export class OpenCodeV2 {
       if (init.signal?.aborted) throw error;
       throw new Error("Could not reach the configured OpenCode V2 service.");
     }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new Error(`OpenCode V2 request failed (HTTP ${response.status}).`);
-    }
     return response;
   }
 
   async available(): Promise<boolean> {
     try {
       const response = await this.request("/api/info", { signal: AbortSignal.timeout(1_500) });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return false;
+      }
       const body = await response.json() as { version?: unknown; data?: { version?: unknown } };
       const version = body.data?.version ?? body.version;
       return typeof version === "string" && /^2\./.test(version);
@@ -55,14 +64,29 @@ export class OpenCodeV2 {
   }
 
   async generate(prompt: string, directory: string, signal: AbortSignal): Promise<string> {
-    const response = await this.request("/api/experimental/generate/text", {
+    const init = {
       method: "POST",
       body: JSON.stringify({ prompt }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(TURN_TIMEOUT)]),
-    }, directory);
-    const { data } = await response.json() as { data?: { text?: unknown } };
-    if (typeof data?.text !== "string" || !data.text.trim()) throw new Error("OpenCode returned no review output.");
-    return data.text;
+    };
+    for (let attempt = 0; ; attempt++) {
+      init.signal.throwIfAborted();
+      const response = await this.request("/api/experimental/generate/text", init, directory);
+      if (response.ok) {
+        const { data } = await response.json() as { data?: { text?: unknown } };
+        if (typeof data?.text !== "string" || !data.text.trim()) throw new Error("OpenCode returned no review output.");
+        return data.text;
+      }
+
+      const delay = MODEL_READY_BACKOFF[attempt];
+      if (delay !== undefined && response.status === 503 && await modelNotReady(response)) {
+        await sleep(delay, undefined, { signal: init.signal });
+        continue;
+      }
+      if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
+      init.signal.throwIfAborted();
+      throw new Error(`OpenCode V2 request failed (HTTP ${response.status}).`);
+    }
   }
 }
 

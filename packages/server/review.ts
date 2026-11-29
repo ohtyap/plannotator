@@ -225,6 +225,8 @@ export interface ReviewServerOptions {
   initialFileIdentities?: Record<string, string>;
   /** Whether URL sharing is enabled (default: true) */
   sharingEnabled?: boolean;
+  /** Offer feedback or dismissal only; approval submissions are rejected. */
+  feedbackOnly?: boolean;
   /**
    * Whether this session's decision consumer delivers approve-time feedback
    * (decision-control spec §6.4). Echoed as `approvalNotesSupported` on every
@@ -305,9 +307,10 @@ export async function startReviewServer(
 ): Promise<ReviewServerResult> {
   assertTestHome();
   const { htmlContent, origin, gitContext, sharingEnabled = true, shareBaseUrl, onReady } = options;
+  const feedbackOnly = options.feedbackOnly === true;
   // Session-constant capability advert; rides every diff payload (see the
   // option's doc). Absent option = false, so old callers advertise honestly.
-  const approvalNotesSupported = options.approvalNotesSupported === true;
+  const approvalNotesSupported = !feedbackOnly && options.approvalNotesSupported === true;
   // Stale-tab guard (packages/core/server-session.ts): advertised beside
   // approvalNotesSupported on every diff payload and echoed by every
   // decision; a different nonce is refused with 409 session_mismatch before
@@ -1502,6 +1505,7 @@ export async function startReviewServer(
               gitContext: hasLocalAccess ? servedGitContext : undefined,
               sharingEnabled,
               approvalNotesSupported,
+              ...(feedbackOnly && { feedbackOnly }),
 
               serverSession,
               imagePreviewSupported,
@@ -2670,11 +2674,15 @@ export async function startReviewServer(
               // draft, or answer ok for feedback nobody will receive.
               if (reviewDecided) return reviewAlreadyDecided();
 
+              const approved = body.approved ?? false;
+              if (feedbackOnly && approved) {
+                return Response.json({ error: "Approval is unavailable in feedback-only review." }, { status: 400 });
+              }
+
               // Archive BEFORE the draft delete: a failed write keeps the
               // draft as the reviewer's recovery copy (#678 ordering).
               // Defensive on the body's own types: a malformed value must
               // degrade to the legacy behavior (settle + 200), never throw.
-              const approved = body.approved ?? false;
               const feedbackValue = body.feedback || "";
               const annotationsValue = body.annotations || [];
               const hasContent =

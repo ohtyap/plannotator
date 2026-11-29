@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { GIT_REPO_ENV } from "@plannotator/shared/child-env";
 import { loadConfig, resolveDefaultDiffType } from "@plannotator/shared/config";
-import { parseReviewArgs, resolveReviewTarget, withReviewDirectory } from "@plannotator/shared/review-args";
+import { parseReviewArgs, resolveReviewTarget } from "@plannotator/shared/review-args";
 import { listBranches } from "@plannotator/shared/review-core";
 import { resolveReviewOpenState } from "@plannotator/shared/review-open-state";
 import { startReviewServer, handleReviewServerReady, type ReviewServerOptions } from "@plannotator/server/review";
@@ -94,6 +94,7 @@ export async function runReview(command: ReviewOptions): Promise<void> {
     includeReviewDirectory: !!target.directory,
     openStatePinned: args.base !== undefined || args.diffType !== undefined,
     sharingEnabled: false,
+    feedbackOnly: command.feedbackOnly,
     approvalNotesSupported: true,
     htmlContent: reviewPage(),
     diagramEngine: loadEmbeddedDiagramEngine,
@@ -105,7 +106,6 @@ export async function runReview(command: ReviewOptions): Promise<void> {
   try {
     const result = await server.waitForDecision();
     await Bun.sleep(1500);
-    result.feedback = withReviewDirectory(result.feedback, result.reviewDirectory);
     const output = buildReviewOutput(result, undefined);
     console.log(command.json ? JSON.stringify(output) : output.message);
   } finally {

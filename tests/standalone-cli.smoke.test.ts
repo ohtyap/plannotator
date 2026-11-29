@@ -184,7 +184,11 @@ test("local checkout review serves an actual working tree diff and returns selec
       })).ok).toBe(true);
     });
     expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ decision: "annotated", message: expect.stringContaining("Keep the example consistent.") });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      decision: "annotated",
+      message: expect.stringContaining(`Review directory: ${repo}\n\nKeep the example consistent.`),
+      feedback: "Keep the example consistent.",
+    });
   });
 });
 
@@ -194,9 +198,55 @@ test("patch stdin does not require a repository", async () => {
       const diff = await (await api(url, "/api/diff")).json();
       expect(diff.sourceKind).toBe("patch");
       expect(diff.rawPatch).toBe(patch);
+      expect(diff.feedbackOnly).toBeUndefined();
+      expect(diff.approvalNotesSupported).toBe(true);
       expect((await post(url, "/api/feedback", { approved: true, annotations: [], serverSession: diff.serverSession })).ok).toBe(true);
     }, patch);
-    expect(JSON.parse(result.stdout).decision).toBe("approved");
+    expect(JSON.parse(result.stdout)).toMatchObject({ decision: "approved", feedback: "" });
+  });
+});
+
+test("feedback-only review advertises its mode and can close after rejecting approval", async () => {
+  await withSandbox(async (cwd, env) => {
+    const result = await withSession(["review", "--patch-file", "-", "--feedback-only", "--json"], cwd, env, async (url) => {
+      const diff = await (await api(url, "/api/diff")).json();
+      expect(diff.feedbackOnly).toBe(true);
+      expect(diff.approvalNotesSupported).toBe(false);
+      const draft = {
+        codeAnnotations: [{ id: "draft-1", text: "Unsent comment." }],
+        draftGeneration: 1,
+        ts: 1,
+      };
+      expect((await post(url, "/api/draft", draft)).ok).toBe(true);
+      expect((await post(url, "/api/feedback", {
+        approved: true, feedback: "Do not send this.", annotations: [],
+        draftGeneration: draft.draftGeneration, serverSession: diff.serverSession,
+      })).status).toBe(400);
+      expect(await (await api(url, "/api/draft")).json()).toMatchObject(draft);
+      expect((await post(url, `/api/exit?serverSession=${diff.serverSession}&draftGeneration=${draft.draftGeneration}`, {})).ok).toBe(true);
+    }, patch);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ decision: "dismissed", feedback: "" });
+  });
+});
+
+test("feedback-only review sends a note verbatim even when a prompt wrapper is configured", async () => {
+  await withSandbox(async (cwd, env) => {
+    mkdirSync(env.PLANNOTATOR_DATA_DIR!);
+    writeFileSync(join(env.PLANNOTATOR_DATA_DIR!, "config.json"), JSON.stringify({
+      prompts: { review: { denied: "Configured suffix." } },
+    }));
+    const feedback = "## Global comments\n\nCheck the example.\n";
+    const result = await withSession(["review", "--patch-file", "-", "--feedback-only", "--json"], cwd, env, async (url) => {
+      const diff = await (await api(url, "/api/diff")).json();
+      expect((await post(url, "/api/feedback", {
+        approved: false, annotations: [], feedback, serverSession: diff.serverSession,
+      })).ok).toBe(true);
+    }, patch);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      decision: "annotated", message: `${feedback}\nConfigured suffix.`, feedback,
+    });
   });
 });
 
